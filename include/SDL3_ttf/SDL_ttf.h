@@ -238,7 +238,8 @@ extern SDL_DECLSPEC TTF_Font * SDLCALL TTF_OpenFontWithProperties(SDL_Properties
  * Create a copy of an existing font.
  *
  * The copy will be distinct from the original, but will share the font file
- * and have the same size and style as the original.
+ * and have the same size, style and variation axis coordinates as the
+ * original. Later changes to either font's axes do not affect the other.
  *
  * When done with the returned TTF_Font, use TTF_CloseFont() to dispose of it.
  *
@@ -689,6 +690,170 @@ extern SDL_DECLSPEC int SDLCALL TTF_GetFontWeight(const TTF_Font *font);
 #define TTF_FONT_WEIGHT_EXTRA_BOLD  800 /**< ExtraBold (800) named font weight value */
 #define TTF_FONT_WEIGHT_BLACK       900 /**< Black (900) named font weight value */
 #define TTF_FONT_WEIGHT_EXTRA_BLACK 950 /**< ExtraBlack (950) named font weight value */
+
+/**
+ * Information about a variation axis in a variable font.
+ *
+ * \since This struct is available since SDL_ttf 3.2.2.
+ *
+ * \sa TTF_GetFontVariationAxis
+ * \sa TTF_GetFontVariationAxes
+ */
+typedef struct TTF_VariationAxis
+{
+    Uint32 tag;       /**< The tag identifying the axis, e.g. 'wght' for the weight axis */
+    char *name;       /**< The human readable name of the axis */
+    float minimum;    /**< The minimum value of the axis in design coordinates */
+    float maximum;    /**< The maximum value of the axis in design coordinates */
+    float value;      /**< The current value of the axis in design coordinates */
+    float default_value; /**< The default value of the axis in design coordinates */
+    Uint32 flags;     /**< The axis flags, 0 or TTF_VARIATION_AXIS_FLAG_HIDDEN */
+} TTF_VariationAxis;
+
+/**
+ * The variation axis is hidden and should not be exposed to the user.
+ */
+#define TTF_VARIATION_AXIS_FLAG_HIDDEN 1
+
+/**
+ * Query whether a font is a variable font with selectable variation axes.
+ *
+ * \param font the font to query.
+ * \returns true if the font has variation axes, false otherwise.
+ *
+ * \threadsafety This function should be called on the thread that created the
+ *               font.
+ *
+ * \since This function is available since SDL_ttf 3.2.2.
+ *
+ * \sa TTF_GetFontVariationAxes
+ */
+extern SDL_DECLSPEC bool SDLCALL TTF_FontHasVariationAxes(const TTF_Font *font);
+
+/**
+ * Get the number of variation axes in a variable font.
+ *
+ * \param font the font to query.
+ * \returns the number of variation axes, or 0 if the font is not a variable
+ *          font; call SDL_GetError() for more information.
+ *
+ * \threadsafety This function should be called on the thread that created the
+ *               font.
+ *
+ * \since This function is available since SDL_ttf 3.2.2.
+ *
+ * \sa TTF_GetFontVariationAxes
+ */
+extern SDL_DECLSPEC int SDLCALL TTF_GetNumFontVariationAxes(const TTF_Font *font);
+
+/**
+ * Get the variation axes of a variable font.
+ *
+ * The returned array is allocated by this function and should be freed using
+ * SDL_free() when it is no longer needed; this also releases the axis name
+ * strings, which are stored inside the same allocation.
+ *
+ * \param font the font to query.
+ * \param count a pointer filled in with the number of axes returned, may be
+ *              NULL.
+ * \returns an array of TTF_VariationAxis structures, or NULL on failure; call
+ *          SDL_GetError() for more information.
+ *
+ * \threadsafety This function should be called on the thread that created the
+ *               font.
+ *
+ * \since This function is available since SDL_ttf 3.2.2.
+ *
+ * \sa TTF_GetFontVariationAxis
+ * \sa TTF_SetFontVariationAxis
+ */
+extern SDL_DECLSPEC TTF_VariationAxis * SDLCALL TTF_GetFontVariationAxes(const TTF_Font *font, int *count);
+
+/**
+ * Get a single variation axis of a variable font.
+ *
+ * On success the axis name, if any, is allocated and should be freed with
+ * SDL_free() by the caller.
+ *
+ * \param font the font to query.
+ * \param tag the tag of the axis to query, e.g. TTF_StringToTag("wght").
+ * \param axis a pointer filled in with the axis information.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \threadsafety This function should be called on the thread that created the
+ *               font.
+ *
+ * \since This function is available since SDL_ttf 3.2.2.
+ *
+ * \sa TTF_GetFontVariationAxes
+ * \sa TTF_SetFontVariationAxis
+ */
+extern SDL_DECLSPEC bool SDLCALL TTF_GetFontVariationAxis(const TTF_Font *font, Uint32 tag, TTF_VariationAxis *axis);
+
+/**
+ * Set the position of a variation axis on a variable font.
+ *
+ * This changes the outlines used for every glyph rendered by this font. Any
+ * text and glyph caches associated with the font are invalidated, so text that
+ * was already laid out is regenerated with the new outlines the next time it
+ * is updated or drawn. Other font instances, including copies of this font,
+ * are not affected.
+ *
+ * \param font the font to update.
+ * \param tag the tag of the axis to set.
+ * \param value the new design coordinate value for the axis.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \threadsafety This function should be called on the thread that created the
+ *               font.
+ *
+ * \since This function is available since SDL_ttf 3.2.2.
+ *
+ * \sa TTF_GetFontVariationAxis
+ * \sa TTF_ResetFontVariationAxes
+ */
+extern SDL_DECLSPEC bool SDLCALL TTF_SetFontVariationAxis(TTF_Font *font, Uint32 tag, float value);
+
+/**
+ * Reset all variation axes of a variable font to their default values.
+ *
+ * \param font the font to update.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \threadsafety This function should be called on the thread that created the
+ *               font.
+ *
+ * \since This function is available since SDL_ttf 3.2.2.
+ *
+ * \sa TTF_SetFontVariationAxis
+ */
+extern SDL_DECLSPEC bool SDLCALL TTF_ResetFontVariationAxes(TTF_Font *font);
+
+/**
+ * Set a variable font's weight axis.
+ *
+ * This is a convenience wrapper around TTF_SetFontVariationAxis() for the
+ * standard weight axis ('wght'). If the font has no weight axis the font's
+ * weight value is still updated so that TTF_GetFontWeight() reports the
+ * requested weight.
+ *
+ * \param font the font to update.
+ * \param weight the new weight, e.g. TTF_FONT_WEIGHT_BOLD.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \threadsafety This function should be called on the thread that created the
+ *               font.
+ *
+ * \since This function is available since SDL_ttf 3.2.2.
+ *
+ * \sa TTF_GetFontWeight
+ * \sa TTF_SetFontVariationAxis
+ */
+extern SDL_DECLSPEC bool SDLCALL TTF_SetFontWeight(TTF_Font *font, int weight);
 
 /**
  * The horizontal alignment used when rendering wrapped text.

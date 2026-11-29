@@ -22,6 +22,7 @@ SDL3_ttf_0.0.0 {
     TTF_DrawRendererText;
     TTF_DrawSurfaceText;
     TTF_FontHasGlyph;
+    TTF_FontHasVariationAxes;
     TTF_FontIsFixedWidth;
     TTF_FontIsScalable;
     TTF_GetFontAscent;
@@ -41,6 +42,8 @@ SDL3_ttf_0.0.0 {
     TTF_GetFontSize;
     TTF_GetFontStyle;
     TTF_GetFontStyleName;
+    TTF_GetFontVariationAxis;
+    TTF_GetFontVariationAxes;
     TTF_GetFontWeight;
     TTF_GetFontWrapAlignment;
     TTF_GetFreeTypeVersion;
@@ -56,6 +59,7 @@ SDL3_ttf_0.0.0 {
     TTF_GetHarfBuzzVersion;
     TTF_GetNextTextSubString;
     TTF_GetNumFontFaces;
+    TTF_GetNumFontVariationAxes;
     TTF_GetPreviousTextSubString;
     TTF_GetStringSize;
     TTF_GetStringSizeWrapped;
@@ -81,6 +85,7 @@ SDL3_ttf_0.0.0 {
     TTF_OpenFontWithProperties;
     TTF_Quit;
     TTF_RemoveFallbackFont;
+    TTF_ResetFontVariationAxes;
     TTF_RenderGlyph_Blended;
     TTF_RenderGlyph_LCD;
     TTF_RenderGlyph_Shaded;
@@ -104,6 +109,8 @@ SDL3_ttf_0.0.0 {
     TTF_SetFontSize;
     TTF_SetFontSizeDPI;
     TTF_SetFontStyle;
+    TTF_SetFontVariationAxis;
+    TTF_SetFontWeight;
     TTF_SetFontWrapAlignment;
     TTF_SetGLTextEngineWinding;
     TTF_SetGPUTextEngineWinding;

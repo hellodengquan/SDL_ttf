@@ -1,5 +1,6 @@
 3.2.2:
- * Added TTF_GetFontWeight()
+ * Added TTF_GetFontWeight() and TTF_SetFontWeight()
+ * Added support for variable font variation axes: TTF_FontHasVariationAxes(), TTF_GetNumFontVariationAxes(), TTF_GetFontVariationAxes(), TTF_GetFontVariationAxis(), TTF_SetFontVariationAxis() and TTF_ResetFontVariationAxes()
 
 3.2.0:
  * Updated for SDL 3.0, see docs/README-migration.md for details

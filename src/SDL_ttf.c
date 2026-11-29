@@ -30,6 +30,7 @@
 #include FT_OUTLINE_H
 #include FT_STROKER_H
 #include FT_GLYPH_H
+#include FT_MULTIPLE_MASTERS_H
 #include FT_TRUETYPE_IDS_H
 #include FT_TRUETYPE_TABLES_H
 #include FT_IMAGE_H
@@ -178,6 +179,10 @@ static SDL_INLINE int hasNEON(void)
 
 // Handy routine for converting to fixed point 26.6
 #define F26Dot6(X)  ((X) << 6)
+
+// Handy routines for converting FreeType fixed point 16.16 values
+#define FT_FixedToFloat(X)  ((float)(X) / 65536.0f)
+#define FT_FloatToFixed(X)  ((FT_Fixed)SDL_lroundf((X) * 65536.0f))
 
 /* Faster divide by 255, with same result
  * in range [0; 255]:  (x + 1   + (x >> 8)) >> 8
@@ -1950,6 +1955,36 @@ static void TTF_CloseFontSource(SDL_IOStream *src)
     SDL_CloseIO(src);
 }
 
+// A copied font gets its own FreeType face, which opens at the font's default
+// variation instance. Replay the source face's design coordinates so the copy
+// renders the same weight (and every other axis) until it is changed itself.
+static void Copy_Font_Variation(TTF_Font *font, const TTF_Font *existing_font)
+{
+    FT_MM_Var *master = NULL;
+    if (FT_Get_MM_Var(font->face, &master) != 0 || master->num_axis == 0) {
+        if (master) {
+            FT_Done_MM_Var(TTF_state.library, master);
+        }
+        return;
+    }
+
+    FT_Fixed *coordinates = (FT_Fixed *)SDL_calloc(master->num_axis, sizeof(*coordinates));
+    if (coordinates) {
+        if (FT_Get_Var_Design_Coordinates(existing_font->face, master->num_axis, coordinates) != 0) {
+            for (unsigned int i = 0; i < master->num_axis; ++i) {
+                coordinates[i] = master->axis[i].def;
+            }
+        }
+        FT_Set_Var_Design_Coordinates(font->face, master->num_axis, coordinates);
+        SDL_free(coordinates);
+    }
+    FT_Done_MM_Var(TTF_state.library, master);
+
+#if TTF_USE_HARFBUZZ
+    hb_ft_font_changed(font->hb_font);
+#endif
+}
+
 TTF_Font *TTF_OpenFontWithProperties(SDL_PropertiesID props)
 {
     TTF_Font *existing_font = SDL_GetPointerProperty(props, TTF_PROP_FONT_CREATE_EXISTING_FONT_POINTER, NULL);
@@ -2190,6 +2225,10 @@ TTF_Font *TTF_OpenFontWithProperties(SDL_PropertiesID props)
 
     font->hb_language = hb_language_from_string("", -1);
 #endif
+
+    if (existing_font) {
+        Copy_Font_Variation(font, existing_font);
+    }
 
     if (!TTF_SetFontSizeDPI(font, ptsize, hdpi, vdpi)) {
         TTF_SetFTError("Couldn't set font size", error);
@@ -5812,6 +5851,337 @@ int TTF_GetFontWeight(const TTF_Font *font)
     TTF_CHECK_FONT(font, -1);
 
     return font->weight;
+}
+
+// Load the variation descriptor for a font, if it has one. The caller is
+// responsible for releasing it with FT_Done_MM_Var().
+static FT_MM_Var *Get_MM_Var(const TTF_Font *font)
+{
+    FT_MM_Var *master = NULL;
+    FT_Error error;
+
+    error = FT_Get_MM_Var(font->face, &master);
+    if (error) {
+        return NULL;
+    }
+    return master;
+}
+
+// Read the design coordinates of every axis, falling back to the defaults if
+// the current instance cannot report them.
+static void Get_Variation_Coordinates(const TTF_Font *font, const FT_MM_Var *master, FT_Fixed *coordinates)
+{
+    FT_Error error = FT_Get_Var_Design_Coordinates(font->face, master->num_axis, coordinates);
+    if (error) {
+        for (unsigned int i = 0; i < master->num_axis; ++i) {
+            coordinates[i] = master->axis[i].def;
+        }
+    }
+}
+
+// Fill in the public view of a single variation axis. If name_buffer is
+// non-NULL the axis name is copied there, otherwise the name is separately
+// allocated and the caller owns it.
+static bool Fill_Variation_Axis(const FT_MM_Var *master, unsigned int index, const FT_Fixed *coordinates, TTF_VariationAxis *axis, char *name_buffer)
+{
+    const FT_Var_Axis *ft_axis = &master->axis[index];
+    FT_UInt flags = 0;
+
+    axis->tag = (Uint32)ft_axis->tag;
+    axis->name = NULL;
+    axis->minimum = FT_FixedToFloat(ft_axis->minimum);
+    axis->maximum = FT_FixedToFloat(ft_axis->maximum);
+    axis->default_value = FT_FixedToFloat(ft_axis->def);
+    axis->value = FT_FixedToFloat(coordinates[index]);
+    axis->flags = 0;
+
+    if (FT_Get_Var_Axis_Flags((FT_MM_Var *)master, index, &flags) == 0 && (flags & FT_VAR_AXIS_FLAG_HIDDEN)) {
+        axis->flags |= TTF_VARIATION_AXIS_FLAG_HIDDEN;
+    }
+
+    if (ft_axis->name) {
+        if (name_buffer) {
+            axis->name = name_buffer;
+            SDL_strlcpy(name_buffer, ft_axis->name, 64);
+        } else {
+            axis->name = SDL_strdup(ft_axis->name);
+            if (!axis->name) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool TTF_FontHasVariationAxes(const TTF_Font *font)
+{
+    TTF_CHECK_FONT(font, false);
+
+    FT_MM_Var *master = Get_MM_Var(font);
+    if (!master) {
+        return false;
+    }
+
+    bool has_axes = (master->num_axis > 0);
+    FT_Done_MM_Var(TTF_state.library, master);
+    return has_axes;
+}
+
+int TTF_GetNumFontVariationAxes(const TTF_Font *font)
+{
+    TTF_CHECK_FONT(font, 0);
+
+    FT_MM_Var *master = Get_MM_Var(font);
+    if (!master) {
+        return 0;
+    }
+
+    int count = (int)master->num_axis;
+    FT_Done_MM_Var(TTF_state.library, master);
+    return count;
+}
+
+TTF_VariationAxis *TTF_GetFontVariationAxes(const TTF_Font *font, int *count)
+{
+    if (count) {
+        *count = 0;
+    }
+
+    TTF_CHECK_FONT(font, NULL);
+
+    FT_MM_Var *master = Get_MM_Var(font);
+    if (!master) {
+        SDL_SetError("Font has no variation axes");
+        return NULL;
+    }
+
+    int num_axis = (int)master->num_axis;
+    FT_Fixed *coordinates = (FT_Fixed *)SDL_calloc((size_t)num_axis, sizeof(*coordinates));
+    if (!coordinates) {
+        FT_Done_MM_Var(TTF_state.library, master);
+        return NULL;
+    }
+    Get_Variation_Coordinates(font, master, coordinates);
+
+    // Single block: axis table followed by a 64 byte name slot per axis, so
+    // the whole result can be released with one SDL_free().
+    TTF_VariationAxis *axes = (TTF_VariationAxis *)SDL_calloc((size_t)num_axis, sizeof(*axes) + 64);
+    if (!axes) {
+        SDL_free(coordinates);
+        FT_Done_MM_Var(TTF_state.library, master);
+        return NULL;
+    }
+    char *name_buffer = (char *)(axes + num_axis);
+
+    bool ok = true;
+    for (int i = 0; i < num_axis; ++i) {
+        if (!Fill_Variation_Axis(master, (unsigned int)i, coordinates, &axes[i], name_buffer + i * 64)) {
+            ok = false;
+            break;
+        }
+    }
+
+    SDL_free(coordinates);
+    FT_Done_MM_Var(TTF_state.library, master);
+
+    if (!ok) {
+        SDL_free(axes);
+        return NULL;
+    }
+
+    if (count) {
+        *count = num_axis;
+    }
+    return axes;
+}
+
+bool TTF_GetFontVariationAxis(const TTF_Font *font, Uint32 tag, TTF_VariationAxis *axis)
+{
+    TTF_CHECK_FONT(font, false);
+    TTF_CHECK_POINTER("axis", axis, false);
+
+    FT_MM_Var *master = Get_MM_Var(font);
+    if (!master) {
+        return SDL_SetError("Font has no variation axes");
+    }
+
+    FT_Fixed *coordinates = (FT_Fixed *)SDL_calloc(master->num_axis, sizeof(*coordinates));
+    if (!coordinates) {
+        FT_Done_MM_Var(TTF_state.library, master);
+        return false;
+    }
+    Get_Variation_Coordinates(font, master, coordinates);
+
+    bool found = false;
+    for (unsigned int i = 0; i < master->num_axis; ++i) {
+        if ((FT_ULong)tag == master->axis[i].tag) {
+            SDL_zerop(axis);
+            found = Fill_Variation_Axis(master, i, coordinates, axis, NULL);
+            break;
+        }
+    }
+
+    SDL_free(coordinates);
+    FT_Done_MM_Var(TTF_state.library, master);
+
+    if (!found) {
+        return SDL_SetError("Font has no variation axis with that tag");
+    }
+    return true;
+}
+
+// Rebuild everything that depends on the outlines selected on the face.
+static void Apply_Font_Variation(TTF_Font *font)
+{
+    // The face metrics change with the selected instance, make sure the
+    // cached line metrics track the new outlines.
+    TTF_InitFontMetrics(font);
+
+    // Drop the cached glyph bitmaps, metrics and laid out positions so the
+    // next render regenerates them from the new outlines.
+    Flush_Cache(font);
+
+    // Force every text object using this font to relayout on its next update.
+    UpdateFontText(font, NULL);
+
+#if TTF_USE_HARFBUZZ
+    // HarfBuzz caches the face's variation settings internally.
+    hb_ft_font_changed(font->hb_font);
+#endif
+}
+
+bool TTF_SetFontVariationAxis(TTF_Font *font, Uint32 tag, float value)
+{
+    TTF_CHECK_FONT(font, false);
+
+    FT_MM_Var *master = Get_MM_Var(font);
+    if (!master) {
+        return SDL_SetError("Font has no variation axes");
+    }
+
+    FT_Fixed *coordinates = (FT_Fixed *)SDL_calloc(master->num_axis, sizeof(*coordinates));
+    if (!coordinates) {
+        FT_Done_MM_Var(TTF_state.library, master);
+        return false;
+    }
+    Get_Variation_Coordinates(font, master, coordinates);
+
+    bool found = false;
+    for (unsigned int i = 0; i < master->num_axis; ++i) {
+        if ((FT_ULong)tag == master->axis[i].tag) {
+            coordinates[i] = FT_FloatToFixed(value);
+            found = true;
+            break;
+        }
+    }
+
+    if (!found) {
+        SDL_free(coordinates);
+        FT_Done_MM_Var(TTF_state.library, master);
+        return SDL_SetError("Font has no variation axis with that tag");
+    }
+
+    FT_Error error = FT_Set_Var_Design_Coordinates(font->face, master->num_axis, coordinates);
+
+    SDL_free(coordinates);
+    FT_Done_MM_Var(TTF_state.library, master);
+
+    if (error) {
+        return TTF_SetFTError("Couldn't set variation axis", error);
+    }
+
+    // Keep TTF_GetFontWeight() in sync when the weight axis itself moved.
+    if (tag == (Uint32)FT_MAKE_TAG('w', 'g', 'h', 't')) {
+        font->weight = (int)SDL_lroundf(value);
+    }
+
+    Apply_Font_Variation(font);
+    return true;
+}
+
+bool TTF_ResetFontVariationAxes(TTF_Font *font)
+{
+    TTF_CHECK_FONT(font, false);
+
+    FT_MM_Var *master = Get_MM_Var(font);
+    if (!master) {
+        return SDL_SetError("Font has no variation axes");
+    }
+
+    // A zero-length coordinate list resets every axis to its default.
+    FT_Error error = FT_Set_Var_Design_Coordinates(font->face, 0, NULL);
+    if (!error) {
+        // Restore the reported weight to the weight axis default, if there is one.
+        for (unsigned int i = 0; i < master->num_axis; ++i) {
+            if (master->axis[i].tag == FT_MAKE_TAG('w', 'g', 'h', 't')) {
+                font->weight = (int)SDL_lroundf(FT_FixedToFloat(master->axis[i].def));
+                break;
+            }
+        }
+    }
+    FT_Done_MM_Var(TTF_state.library, master);
+
+    if (error) {
+        return TTF_SetFTError("Couldn't reset variation axes", error);
+    }
+
+    Apply_Font_Variation(font);
+    return true;
+}
+
+bool TTF_SetFontWeight(TTF_Font *font, int weight)
+{
+    TTF_CHECK_FONT(font, false);
+
+    if (weight <= 0) {
+        return SDL_InvalidParamError("weight");
+    }
+
+    font->weight = weight;
+
+    // Variable fonts expose weight through the standard 'wght' axis.
+    FT_MM_Var *master = Get_MM_Var(font);
+    if (!master) {
+        // Fonts without variation axes keep the value for TTF_GetFontWeight();
+        // no outlines changed, so the caches stay valid.
+        return true;
+    }
+
+    FT_Fixed *coordinates = (FT_Fixed *)SDL_calloc(master->num_axis, sizeof(*coordinates));
+    if (!coordinates) {
+        FT_Done_MM_Var(TTF_state.library, master);
+        return false;
+    }
+    Get_Variation_Coordinates(font, master, coordinates);
+
+    bool has_weight_axis = false;
+    for (unsigned int i = 0; i < master->num_axis; ++i) {
+        if (master->axis[i].tag == FT_MAKE_TAG('w', 'g', 'h', 't')) {
+            coordinates[i] = FT_FloatToFixed((float)weight);
+            has_weight_axis = true;
+            break;
+        }
+    }
+
+    FT_Error error = 0;
+    if (has_weight_axis) {
+        error = FT_Set_Var_Design_Coordinates(font->face, master->num_axis, coordinates);
+    }
+
+    SDL_free(coordinates);
+    FT_Done_MM_Var(TTF_state.library, master);
+
+    if (error) {
+        return TTF_SetFTError("Couldn't set font weight", error);
+    }
+
+    if (!has_weight_axis) {
+        // No weight axis: the reported weight changed, but the outlines did not.
+        return true;
+    }
+
+    Apply_Font_Variation(font);
+    return true;
 }
 
 void TTF_SetFontWrapAlignment(TTF_Font *font, TTF_HorizontalAlignment align)

@@ -21,6 +21,7 @@ _TTF_DestroyText
 _TTF_DrawRendererText
 _TTF_DrawSurfaceText
 _TTF_FontHasGlyph
+_TTF_FontHasVariationAxes
 _TTF_FontIsFixedWidth
 _TTF_FontIsScalable
 _TTF_GetFontAscent
@@ -40,8 +41,10 @@ _TTF_GetFontSDF
 _TTF_GetFontSize
 _TTF_GetFontStyle
 _TTF_GetFontStyleName
+_TTF_GetFontVariationAxis
 _TTF_GetFontWeight
 _TTF_GetFontWrapAlignment
+_TTF_GetFontVariationAxes
 _TTF_GetFreeTypeVersion
 _TTF_GetGlyphImage
 _TTF_GetGlyphImageForIndex
@@ -55,6 +58,7 @@ _TTF_GetGPUTextEngineWinding
 _TTF_GetHarfBuzzVersion
 _TTF_GetNextTextSubString
 _TTF_GetNumFontFaces
+_TTF_GetNumFontVariationAxes
 _TTF_GetPreviousTextSubString
 _TTF_GetStringSize
 _TTF_GetStringSizeWrapped
@@ -80,6 +84,7 @@ _TTF_OpenFontIO
 _TTF_OpenFontWithProperties
 _TTF_Quit
 _TTF_RemoveFallbackFont
+_TTF_ResetFontVariationAxes
 _TTF_RenderGlyph_Blended
 _TTF_RenderGlyph_LCD
 _TTF_RenderGlyph_Shaded
@@ -103,6 +108,8 @@ _TTF_SetFontScript
 _TTF_SetFontSize
 _TTF_SetFontSizeDPI
 _TTF_SetFontStyle
+_TTF_SetFontVariationAxis
+_TTF_SetFontWeight
 _TTF_SetFontWrapAlignment
 _TTF_SetGLTextEngineWinding
 _TTF_SetGPUTextEngineWinding
