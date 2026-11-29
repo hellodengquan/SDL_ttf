@@ -285,6 +285,12 @@ struct TTF_Font {
     // The current font generation, changes when glyphs need to be rebuilt
     Uint32 generation;
 
+    // The number of references to this font: the application (via
+    // TTF_OpenFont/TTF_CopyFont) holds one, and each TTF_Text using this
+    // font holds another. The font stays alive, along with all of its glyph
+    // rendering resources, until every reference has been released.
+    int refcount;
+
     // Text objects using this font
     SDL_HashTable *text;
 
@@ -2029,6 +2035,7 @@ TTF_Font *TTF_OpenFontWithProperties(SDL_PropertiesID props)
     font->src_offset = src_offset;
     font->closeio = closeio;
     font->generation = TTF_GetNextFontGeneration();
+    font->refcount = 1;
 
     if (existing_font) {
         if (existing_font->name) {
@@ -2241,12 +2248,23 @@ TTF_Font *TTF_CopyFont(TTF_Font *existing_font)
 
 static bool AddFontTextReference(TTF_Font *font, TTF_Text *text)
 {
-    return SDL_InsertIntoHashTable(font->text, text, NULL, true);
+    if (!SDL_InsertIntoHashTable(font->text, text, NULL, true)) {
+        return false;
+    }
+    ++font->refcount;
+    return true;
 }
 
-static bool RemoveFontTextReference(TTF_Font *font, TTF_Text *text)
+// Drop a text object's reference to a font, destroying the font once both
+// the application and every text using it have released their references.
+static void RemoveFontTextReference(TTF_Font *font, TTF_Text *text)
 {
-    return SDL_RemoveFromHashTable(font->text, text);
+    if (SDL_RemoveFromHashTable(font->text, text)) {
+        --font->refcount;
+        if (font->refcount == 0) {
+            TTF_CloseFont(font);
+        }
+    }
 }
 
 static bool SDLCALL UpdateFontTextCallback(void *userdata, const SDL_HashTable *table, const void *key, const void *value)
@@ -6102,31 +6120,26 @@ bool TTF_SetFontLanguage(TTF_Font *font, const char *language_bcp47)
 #endif
 }
 
-static bool RemoveOneTextCallback(void *userdata, const SDL_HashTable *table, const void *key, const void *value)
-{
-    TTF_Font *font = (TTF_Font *)userdata;
-    TTF_Text *text = (TTF_Text *)key;
-    if (text->internal->font == font) {
-        TTF_SetTextFont(text, NULL);
-    } else {
-        RemoveFontTextReference(font, text);
-    }
-    return false;
-}
-
 void TTF_CloseFont(TTF_Font *font)
 {
     if (!font) {
         return;
     }
 
-    if (font->text) {
-        while (!SDL_HashTableEmpty(font->text)) {
-            SDL_IterateHashTable(font->text, RemoveOneTextCallback, font);
+    // Release the application's reference. Text objects created with this
+    // font hold their own references, so the font and its glyph rendering
+    // resources stay alive until the last text using it is destroyed or
+    // switched to another font.
+    if (font->refcount > 0) {
+        --font->refcount;
+        if (font->refcount > 0) {
+            return;
         }
-        SDL_DestroyHashTable(font->text);
-        font->text = NULL;
     }
+
+    // No more references: every text using this font has been released.
+    SDL_DestroyHashTable(font->text);
+    font->text = NULL;
     Flush_Cache(font);
 
     TTF_ClearFallbackFonts(font);

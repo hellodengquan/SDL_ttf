@@ -1,5 +1,6 @@
 3.2.2:
  * Added TTF_GetFontWeight()
+ * TTF_CloseFont() now keeps a font alive while TTF_Text objects reference it, so text layers keep rendering their glyphs after the font is closed; the font and its rendering resources are reclaimed once the last referencing text object is destroyed or switched to another font
 
 3.2.0:
  * Updated for SDL 3.0, see docs/README-migration.md for details

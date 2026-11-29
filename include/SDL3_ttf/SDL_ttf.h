@@ -2996,6 +2996,14 @@ extern SDL_DECLSPEC void SDLCALL TTF_DestroyText(TTF_Text *text);
  * TTF_GetFontFamilyName() and TTF_GetFontStyleName(), are no longer valid
  * after this call, as well.
  *
+ * TTF_Text objects created with this font hold an internal reference to it,
+ * so the font and its glyph rendering resources stay allocated until every
+ * such text object is destroyed, or switched to another font with
+ * TTF_SetTextFont(). Those text objects keep rendering their original glyph
+ * images (including re-layouts and color changes) after this call; the
+ * font's resources are reclaimed once the last referencing text object goes
+ * away.
+ *
  * \param font the font to dispose of.
  *
  * \threadsafety This function should not be called while any other thread is
@@ -3005,6 +3013,8 @@ extern SDL_DECLSPEC void SDLCALL TTF_DestroyText(TTF_Text *text);
  *
  * \sa TTF_OpenFont
  * \sa TTF_OpenFontIO
+ * \sa TTF_CreateText
+ * \sa TTF_SetTextFont
  */
 extern SDL_DECLSPEC void SDLCALL TTF_CloseFont(TTF_Font *font);
 
