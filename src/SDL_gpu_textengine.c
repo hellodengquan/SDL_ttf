@@ -48,6 +48,8 @@ struct AtlasGlyph
     AtlasTexture *atlas;
     TTF_ImageType image_type;
     SDL_Rect rect;
+    int slot_w;
+    int slot_h;
     float texcoords[8];
     AtlasGlyph *next;
 };
@@ -59,6 +61,7 @@ struct AtlasTexture
     stbrp_node *packing_nodes;
     AtlasGlyph *free_glyphs;
     AtlasTexture *next;
+    int texture_size;
 };
 
 typedef struct TTF_GPUTextEngineTextData
@@ -221,6 +224,7 @@ static AtlasTexture *CreateAtlas(SDL_GPUDevice *device, int atlas_texture_size)
     }
     stbrp_init_target(&atlas->packer, atlas_texture_size, atlas_texture_size, atlas->packing_nodes, num_nodes);
     stbrp_setup_heuristic(&atlas->packer, STBRP_HEURISTIC_Skyline_default);
+    atlas->texture_size = atlas_texture_size;
 
     return atlas;
 }
@@ -236,9 +240,9 @@ static void ReleaseGlyph(AtlasGlyph *glyph)
         if (glyph->atlas) {
             // Insert into free list sorted smallest first
             AtlasGlyph *entry, *prev = NULL;
-            int size = (glyph->rect.w * glyph->rect.h);
+            int size = (glyph->slot_w * glyph->slot_h);
             for (entry = glyph->atlas->free_glyphs; entry; entry = entry->next) {
-                if (size <= (entry->rect.w * entry->rect.h)) {
+                if (size <= (entry->slot_w * entry->slot_h)) {
                     break;
                 }
 
@@ -257,6 +261,22 @@ static void ReleaseGlyph(AtlasGlyph *glyph)
     }
 }
 
+static void SetGlyphTexcoords(AtlasGlyph *glyph, int atlas_texture_size, int width, int height)
+{
+    const float minu = (float)glyph->rect.x / atlas_texture_size;
+    const float minv = (float)glyph->rect.y / atlas_texture_size;
+    const float maxu = (float)(glyph->rect.x + width) / atlas_texture_size;
+    const float maxv = (float)(glyph->rect.y + height) / atlas_texture_size;
+    glyph->texcoords[0] = minu;
+    glyph->texcoords[1] = minv;
+    glyph->texcoords[2] = maxu;
+    glyph->texcoords[3] = minv;
+    glyph->texcoords[4] = maxu;
+    glyph->texcoords[5] = maxv;
+    glyph->texcoords[6] = minu;
+    glyph->texcoords[7] = maxv;
+}
+
 static AtlasGlyph *CreateGlyph(AtlasTexture *atlas, int atlas_texture_size, const stbrp_rect *area)
 {
     AtlasGlyph *glyph = (AtlasGlyph *)SDL_calloc(1, sizeof(*glyph));
@@ -271,19 +291,10 @@ static AtlasGlyph *CreateGlyph(AtlasTexture *atlas, int atlas_texture_size, cons
     // Remove the one pixel extra padding between glyphs
     glyph->rect.w = area->w - 1;
     glyph->rect.h = area->h - 1;
+    glyph->slot_w = area->w;
+    glyph->slot_h = area->h;
 
-    const float minu = (float)glyph->rect.x / atlas_texture_size;
-    const float minv = (float)glyph->rect.y / atlas_texture_size;
-    const float maxu = (float)(glyph->rect.x + glyph->rect.w) / atlas_texture_size;
-    const float maxv = (float)(glyph->rect.y + glyph->rect.h) / atlas_texture_size;
-    glyph->texcoords[0] = minu;
-    glyph->texcoords[1] = minv;
-    glyph->texcoords[2] = maxu;
-    glyph->texcoords[3] = minv;
-    glyph->texcoords[4] = maxu;
-    glyph->texcoords[5] = maxv;
-    glyph->texcoords[6] = minu;
-    glyph->texcoords[7] = maxv;
+    SetGlyphTexcoords(glyph, atlas_texture_size, glyph->rect.w, glyph->rect.h);
 
     return glyph;
 }
@@ -292,9 +303,12 @@ static AtlasGlyph *FindUnusedGlyph(AtlasTexture *atlas, int width, int height)
 {
     AtlasGlyph *glyph, *prev = NULL;
 
-    int size = (width * height);
+    // width and height include the one pixel of padding between glyphs, while slot_w
+    // and slot_h are the padded size of the slot, so a slot can hold the glyph if it is
+    // at least that large. The free list is sorted smallest first, so this returns the
+    // smallest slot that will work instead of requiring an exact match.
     for (glyph = atlas->free_glyphs; glyph; glyph = glyph->next) {
-        if (width == glyph->rect.w && height == glyph->rect.h) {
+        if (width <= glyph->slot_w && height <= glyph->slot_h) {
             if (prev) {
                 prev->next = glyph->next;
             } else {
@@ -302,11 +316,6 @@ static AtlasGlyph *FindUnusedGlyph(AtlasTexture *atlas, int width, int height)
             }
             ++glyph->refcount;
             return glyph;
-        }
-
-        if (size < (glyph->rect.w * glyph->rect.h)) {
-            // We didn't find any entries our size, everything else is larger than we want
-            break;
         }
 
         prev = glyph;
@@ -387,10 +396,39 @@ static bool UpdateGPUTexture(SDL_GPUDevice *device, SDL_GPUTexture *texture,
 
 static bool UpdateGlyph(SDL_GPUDevice *device, AtlasGlyph *glyph, SDL_Surface *surface, TTF_ImageType image_type)
 {
-    SDL_assert(glyph->rect.w > 0 && glyph->rect.h > 0);
+    SDL_assert(surface->w > 0 && surface->h > 0);
+    SDL_assert(surface->w <= glyph->slot_w && surface->h <= glyph->slot_h);
+
+    // The glyph only covers its actual image, even if the slot it was given is larger
+    glyph->rect.w = surface->w;
+    glyph->rect.h = surface->h;
+    SetGlyphTexcoords(glyph, glyph->atlas->texture_size, glyph->rect.w, glyph->rect.h);
 
     /* FIXME: We should update the whole texture at once or at least cache the transfer buffers */
-    UpdateGPUTexture(device, glyph->atlas->texture, &glyph->rect, surface->pixels, surface->pitch);
+    if (glyph->slot_w > glyph->rect.w + 1 || glyph->slot_h > glyph->rect.h + 1) {
+        // This slot is larger than the glyph and the padding. Clear the whole slot so the
+        // leftover image of the previous glyph doesn't bleed in with linear filtering.
+        const SDL_Rect slot = { glyph->rect.x, glyph->rect.y, glyph->slot_w, glyph->slot_h };
+        const int slot_pitch = glyph->slot_w * 4;
+        Uint8 *pixels = (Uint8 *)SDL_calloc(glyph->slot_h, slot_pitch);
+        if (!pixels) {
+            return false;
+        }
+        for (int y = 0; y < glyph->rect.h; ++y) {
+            SDL_memcpy(pixels + (size_t)y * slot_pitch,
+                       (const Uint8 *)surface->pixels + (size_t)y * surface->pitch,
+                       glyph->rect.w * 4);
+        }
+        const bool result = UpdateGPUTexture(device, glyph->atlas->texture, &slot, pixels, slot_pitch);
+        SDL_free(pixels);
+        if (!result) {
+            return false;
+        }
+    } else {
+        if (!UpdateGPUTexture(device, glyph->atlas->texture, &glyph->rect, surface->pixels, surface->pitch)) {
+            return false;
+        }
+    }
     glyph->image_type = image_type;
     return true;
 }
@@ -403,13 +441,25 @@ static bool AddGlyphToFont(TTF_GPUTextEngineFontData *fontdata, TTF_Font *glyph_
     return true;
 }
 
+static bool AtlasHasFreeGlyphs(AtlasTexture *atlas)
+{
+    for (; atlas; atlas = atlas->next) {
+        if (atlas->free_glyphs) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool ResolveMissingGlyphs(TTF_GPUTextEngineData *enginedata, AtlasTexture *atlas, TTF_GPUTextEngineFontData *fontdata, GlyphSurface *surfaces, TTF_DrawOperation *ops, int num_ops, stbrp_rect *missing, int num_missing)
 {
-    // See if we can reuse any existing entries
-    if (atlas->free_glyphs) {
+    // See if we can reuse any existing entries in any atlas page, starting with the first
+    // one, so a slot freed in an earlier page is used before opening a new page.
+    // A slot only enters the free list once its last user has released it.
+    if (AtlasHasFreeGlyphs(enginedata->atlas)) {
         // Search from the smallest to the largest to minimize time spent searching the free list and shortening the missing entries
         for (int i = num_missing; i--;) {
-            AtlasGlyph *glyph = FindUnusedGlyph(atlas, missing[i].w, missing[i].h);
+            AtlasGlyph *glyph = FindUnusedGlyph(enginedata->atlas, missing[i].w, missing[i].h);
             if (!glyph) {
                 continue;
             }
