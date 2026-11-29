@@ -2153,11 +2153,29 @@ TTF_Font *TTF_OpenFontWithProperties(SDL_PropertiesID props)
 
     // Set the default font style
     if (existing_font) {
+        /* A copy keeps the drawing settings that shape its glyphs and their
+         * placement, so that it typesets with the same pen as the instance it
+         * was derived from. The outline itself is applied once the size is
+         * known below, which also builds the stroker that draws it. */
         font->style = existing_font->style;
         font->weight = existing_font->weight;
-        font->outline = existing_font->outline;
+        font->outline = 0;
         font->ft_load_target = existing_font->ft_load_target;
+        font->render_subpixel = existing_font->render_subpixel;
+        font->render_sdf = existing_font->render_sdf;
         font->enable_kerning = existing_font->enable_kerning;
+        font->char_spacing = existing_font->char_spacing;
+
+        // Carry the outline styling (line cap, join, miter limit) along
+        if (existing_font->props && SDL_HasProperty(existing_font->props, TTF_PROP_FONT_OUTLINE_LINE_CAP_NUMBER)) {
+            SDL_PropertiesID props = TTF_GetFontProperties(font);
+            SDL_SetNumberProperty(props, TTF_PROP_FONT_OUTLINE_LINE_CAP_NUMBER,
+                SDL_GetNumberProperty(existing_font->props, TTF_PROP_FONT_OUTLINE_LINE_CAP_NUMBER, FT_STROKER_LINECAP_ROUND));
+            SDL_SetNumberProperty(props, TTF_PROP_FONT_OUTLINE_LINE_JOIN_NUMBER,
+                SDL_GetNumberProperty(existing_font->props, TTF_PROP_FONT_OUTLINE_LINE_JOIN_NUMBER, FT_STROKER_LINEJOIN_ROUND));
+            SDL_SetNumberProperty(props, TTF_PROP_FONT_OUTLINE_MITER_LIMIT_NUMBER,
+                SDL_GetNumberProperty(existing_font->props, TTF_PROP_FONT_OUTLINE_MITER_LIMIT_NUMBER, 0));
+        }
     } else {
         font->style = TTF_STYLE_NORMAL;
         font->outline = 0;
@@ -2189,12 +2207,25 @@ TTF_Font *TTF_OpenFontWithProperties(SDL_PropertiesID props)
     hb_ft_font_set_load_flags(font->hb_font, FT_LOAD_DEFAULT | font->ft_load_target);
 
     font->hb_language = hb_language_from_string("", -1);
+    if (existing_font) {
+        font->hb_language = existing_font->hb_language;
+    }
 #endif
 
     if (!TTF_SetFontSizeDPI(font, ptsize, hdpi, vdpi)) {
         TTF_SetFTError("Couldn't set font size", error);
         TTF_CloseFont(font);
         return NULL;
+    }
+
+    /* The outline width depends on the stroker, which can only be set up once
+     * the face has been opened and sized. Apply it here so the copy renders
+     * with the outline it reports. */
+    if (existing_font && existing_font->outline > 0) {
+        if (!TTF_SetFontOutline(font, existing_font->outline)) {
+            TTF_CloseFont(font);
+            return NULL;
+        }
     }
 
     return font;
@@ -2514,13 +2545,34 @@ static bool Load_Glyph(TTF_Font *font, c_glyph *cached, int want, int translatio
         ft_load |= FT_LOAD_COLOR;
     }
 
+    /* The italic style only skews scalable outlines, never bitmap or SVG
+     * glyphs. Apply it through FreeType's load transform so the reported bounds
+     * and the rendered mask are both derived from the same skewed outline; the
+     * original code skewed the outline after the metrics had been taken, which
+     * left the two describing different shapes. */
+    const bool apply_italic = TTF_HANDLE_STYLE_ITALIC(font);
+
     error = FT_Load_Glyph(font->face, cached->index, ft_load);
     if (error) {
         return TTF_SetFTError("FT_Load_Glyph() failed", error);
     }
 
-    // Get our glyph shortcut
     slot = font->face->glyph;
+    if (apply_italic && slot->format == FT_GLYPH_FORMAT_OUTLINE) {
+        FT_Matrix shear;
+        shear.xx = 1 << 16;
+        shear.xy = GLYPH_ITALICS;
+        shear.yx = 0;
+        shear.yy = 1 << 16;
+        FT_Set_Transform(font->face, &shear, NULL);
+        error = FT_Load_Glyph(font->face, cached->index, ft_load);
+        FT_Set_Transform(font->face, NULL, NULL);
+        if (error) {
+            return TTF_SetFTError("FT_Load_Glyph() failed", error);
+        }
+
+        slot = font->face->glyph;
+    }
 
     if (want & CACHED_LCD) {
         if (slot->format == FT_GLYPH_FORMAT_BITMAP) {
@@ -2577,11 +2629,6 @@ static bool Load_Glyph(TTF_Font *font, c_glyph *cached, int want, int translatio
             cached->advance  += F26Dot6(font->glyph_overhang);
         }
 
-        // Adjust for italic text
-        if (TTF_HANDLE_STYLE_ITALIC(font) && slot->format == FT_GLYPH_FORMAT_OUTLINE) {
-            cached->sz_width += (GLYPH_ITALICS * font->height) >> 16;
-        }
-
         // Adjust for subpixel
         if (font->render_subpixel) {
             cached->sz_width += 1;
@@ -2629,16 +2676,7 @@ static bool Load_Glyph(TTF_Font *font, c_glyph *cached, int want, int translatio
             cached->subpixel.translation = translation;
         }
 
-        // Handle the italic style, only for scalable fonts
-        if (TTF_HANDLE_STYLE_ITALIC(font) && slot->format == FT_GLYPH_FORMAT_OUTLINE) {
-            FT_Matrix shear;
-            shear.xx = 1 << 16;
-            shear.xy = GLYPH_ITALICS;
-            shear.yx = 0;
-            shear.yy = 1 << 16;
-            FT_Outline_Transform(&slot->outline, &shear);
-        }
-
+        // The italic style was already applied above, before the metrics were read
         // Render as outline
         if ((font->outline > 0 && slot->format == FT_GLYPH_FORMAT_OUTLINE) ||
             slot->format == FT_GLYPH_FORMAT_BITMAP) {
