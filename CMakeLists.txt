@@ -96,6 +96,8 @@ endif()
 option(SDLTTF_SAMPLES "Build the SDL3_ttf sample program(s)" ${SDLTTF_ROOTPROJECT})
 cmake_dependent_option(SDLTTF_SAMPLES_INSTALL "Install the SDL3_ttf sample program(s)" OFF "SDLTTF_SAMPLES;SDLTTF_INSTALL" OFF)
 
+option(SDLTTF_TESTS "Build the SDL3_ttf integration tests" ${SDLTTF_ROOTPROJECT})
+
 # For style consistency, create a SDLTTF_FREETYPE CMake variable. This variable is NOT configurable.
 set(SDLTTF_FREETYPE ON)
 set(SDLTTF_FREETYPE_VENDORED "${SDLTTF_VENDORED}")
@@ -594,6 +596,12 @@ if(SDLTTF_SAMPLES)
         target_link_libraries(testgltext PRIVATE OpenGL::GL)
     endif()
 endif()
+
+# Integration tests (registered with CTest).
+if(SDLTTF_TESTS)
+    enable_testing()
+endif()
+add_subdirectory(test)
 
 set(available_deps)
 set(unavailable_deps)
