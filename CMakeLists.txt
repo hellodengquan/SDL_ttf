@@ -95,6 +95,7 @@ endif()
 
 option(SDLTTF_SAMPLES "Build the SDL3_ttf sample program(s)" ${SDLTTF_ROOTPROJECT})
 cmake_dependent_option(SDLTTF_SAMPLES_INSTALL "Install the SDL3_ttf sample program(s)" OFF "SDLTTF_SAMPLES;SDLTTF_INSTALL" OFF)
+option(SDLTTF_TESTS "Build the SDL3_ttf integration test program(s)" ${SDLTTF_ROOTPROJECT})
 
 # For style consistency, create a SDLTTF_FREETYPE CMake variable. This variable is NOT configurable.
 set(SDLTTF_FREETYPE ON)
@@ -592,6 +593,29 @@ if(SDLTTF_SAMPLES)
         target_link_libraries(glfont PRIVATE OpenGL::GL)
         target_compile_definitions(testgltext PRIVATE HAVE_OPENGL)
         target_link_libraries(testgltext PRIVATE OpenGL::GL)
+    endif()
+endif()
+
+if(SDLTTF_TESTS)
+    enable_testing()
+
+    function(add_sdl_ttf_test_executable TARGET)
+        add_executable(${TARGET} ${ARGN})
+        sdl_add_warning_options(${TARGET} WARNING_AS_ERROR ${SDLTTF_WERROR})
+        sdl_target_link_options_no_undefined(${TARGET})
+        target_link_libraries(${TARGET} PRIVATE SDL3_ttf::${sdl3_ttf_target_name})
+        target_link_libraries(${TARGET} PRIVATE ${sdl3_target_name})
+        if("c_std_99" IN_LIST CMAKE_C_COMPILE_FEATURES)
+            target_compile_features(${TARGET} PRIVATE c_std_99)
+        endif()
+    endfunction()
+
+    set(SDLTTF_TEST_FONT "${CMAKE_CURRENT_SOURCE_DIR}/external/harfbuzz/perf/fonts/Roboto-Regular.ttf")
+    if(EXISTS "${SDLTTF_TEST_FONT}")
+        add_sdl_ttf_test_executable(testhardbreak test/testhardbreak.c)
+        add_test(NAME hardbreak COMMAND testhardbreak "${SDLTTF_TEST_FONT}")
+    else()
+        message(WARNING "Test font ${SDLTTF_TEST_FONT} is missing, the hardbreak test will not be built")
     endif()
 endif()
 
