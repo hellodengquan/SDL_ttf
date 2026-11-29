@@ -1429,6 +1429,30 @@ static bool Render_Line(const render_mode_t render_mode, int subpixel, TTF_Font 
 #endif
 }
 
+/* Set the rectangle of a cluster from the pen positions at its boundaries.
+ *
+ * The rectangle covers the actual advance of the shaped cluster, so selection
+ * backgrounds span the full cluster and hit testing maps any point inside the
+ * cluster to the same source text, whether the click lands on the base glyph
+ * or on one of its combining marks.
+ *
+ * Clusters that don't advance the pen at all (e.g. a standalone combining
+ * mark) fall back to their ink bounds, so they stay visible and clickable.
+ * Note that the glyphs themselves are never clipped to this rectangle, so
+ * marks that extend beyond the advance box are still fully rendered.
+ */
+static void SetClusterRect(TTF_SubString *cluster, int xstart, int pen_start, int pen_end, int ink_min, int ink_max)
+{
+    int x1 = xstart + FT_FLOOR(pen_start);
+    int x2 = xstart + FT_FLOOR(pen_end);
+    cluster->rect.x = SDL_min(x1, x2);
+    cluster->rect.w = SDL_abs(x2 - x1);
+    if (cluster->rect.w == 0 && ink_max > ink_min) {
+        cluster->rect.x = ink_min;
+        cluster->rect.w = ink_max - ink_min;
+    }
+}
+
 static bool Render_Line_TextEngine(TTF_Font *font, TTF_Direction direction, int xstart, int ystart, int width, int height, TTF_DrawOperation *ops, int *current_op, TTF_SubString *clusters, int *current_cluster, int cluster_offset, int line_index)
 {
     int i;
@@ -1436,12 +1460,10 @@ static bool Render_Line_TextEngine(TTF_Font *font, TTF_Direction direction, int 
     int cluster_index = *current_cluster;
     int last_offset = -1;
     TTF_SubString *cluster = NULL;
-
-    SDL_Rect bounds;
-    bounds.x = xstart;
-    bounds.y = ystart;
-    bounds.w = 0;
-    bounds.h = font->height;
+    int cluster_pen_start = 0;
+    int cluster_ink_min = 0;
+    int cluster_ink_max = 0;
+    int pen_end = 0;
 
     for (i = 0; i < font->positions->len; i++) {
         GlyphPosition *pos = &font->positions->pos[i];
@@ -1457,6 +1479,14 @@ static bool Render_Line_TextEngine(TTF_Font *font, TTF_Direction direction, int 
         int glyph_width = glyph->sz_width;
         int glyph_rows = glyph->sz_rows;
         TTF_DrawOperation *op;
+
+        // The pen position before this glyph, in 26.6 coordinates
+        int pen_x = pos->x - pos->x_offset;
+        pen_end = pen_x + pos->x_advance;
+
+        // The ink bounds of this glyph, before any clipping
+        int ink_x = xstart + FT_FLOOR(pos->x) + glyph->sz_left;
+        int ink_w = glyph->sz_width;
 
         // Position updated after glyph rendering
         x = xstart + FT_FLOOR(x) + glyph->sz_left;
@@ -1505,14 +1535,14 @@ static bool Render_Line_TextEngine(TTF_Font *font, TTF_Direction direction, int 
                 op->copy.dst.x -= DEFAULT_SDF_SPREAD;
                 op->copy.dst.y -= DEFAULT_SDF_SPREAD;
             }
-        } else {
-            // Use the distance to the next glyph as our bounds width
-            glyph_width = FT_FLOOR(pos->x_advance) + 2 * font->outline;
         }
 
-        bounds.x = x;
-        bounds.w = glyph_width;
         if (offset != last_offset) {
+            // The previous cluster ends where this one begins
+            if (cluster) {
+                SetClusterRect(cluster, xstart, cluster_pen_start, pen_x, cluster_ink_min, cluster_ink_max);
+            }
+
             cluster = &clusters[cluster_index++];
             cluster->offset = cluster_offset + offset;
             cluster->line_index = line_index;
@@ -1538,12 +1568,24 @@ static bool Render_Line_TextEngine(TTF_Font *font, TTF_Direction direction, int 
             } else {
                 cluster->flags = direction;
             }
-            SDL_copyp(&cluster->rect, &bounds);
+            cluster->rect.x = xstart + FT_FLOOR(pen_x);
+            cluster->rect.y = ystart;
+            cluster->rect.w = 0;
+            cluster->rect.h = font->height;
+            cluster_pen_start = pen_x;
+            cluster_ink_min = ink_x;
+            cluster_ink_max = ink_x + ink_w;
 
             last_offset = offset;
         } else if (cluster) {
-            SDL_GetRectUnion(&cluster->rect, &bounds, &cluster->rect);
+            cluster_ink_min = SDL_min(cluster_ink_min, ink_x);
+            cluster_ink_max = SDL_max(cluster_ink_max, ink_x + ink_w);
         }
+    }
+
+    // Close the final cluster
+    if (cluster) {
+        SetClusterRect(cluster, xstart, cluster_pen_start, pen_end, cluster_ink_min, cluster_ink_max);
     }
 
     *current_op = op_index;
